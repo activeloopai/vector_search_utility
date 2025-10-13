@@ -330,10 +330,27 @@ class ParquetToDeepLakeConverter:
             print(f"No parquet files found in {folder_path}")
             return
 
+        # Convert to full paths
+        full_paths = [os.path.join(folder_path, f) for f in parquet_files]
+        self.convert_files(full_paths)
+
+    def convert_files(self, file_paths: List[str]) -> None:
+        """Convert a list of parquet files to DeepLake format.
+
+        Args:
+            file_paths: List of full paths to parquet files
+        """
+        if not file_paths:
+            print("No parquet files provided")
+            return
+
         dataset = self.db_manager.get_dataset()
 
-        print(f"Found {len(parquet_files)} parquet files")
-        for file_path in tqdm(parquet_files, desc="Converting files", position=0):
-            self.processor.process_file(os.path.join(folder_path, file_path), dataset)
+        print(f"Processing {len(file_paths)} parquet files")
+        for file_path in tqdm(file_paths, desc="Converting files", position=0):
+            if not os.path.exists(file_path):
+                print(f"Warning: File not found, skipping: {file_path}")
+                continue
+            self.processor.process_file(file_path, dataset)
 
         print("Conversion completed successfully!")
