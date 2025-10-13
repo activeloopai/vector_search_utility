@@ -1,0 +1,293 @@
+import os
+import gc
+from io import BytesIO
+from typing import Union, List, Dict, Any
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import deeplake
+from tqdm import tqdm
+
+from schema_parser import SchemaConfig
+
+
+class ParquetProcessor:
+    """Handles parquet file processing with memory optimization."""
+
+    def __init__(self, config: SchemaConfig):
+        self.config = config
+
+    def _convert_arrow_array(
+        self, column_array: pa.Array, column_name: str
+    ) -> np.ndarray:
+        """Convert PyArrow array to numpy with proper type handling."""
+        try:
+            arr = column_array.to_numpy(zero_copy_only=True)
+        except (pa.ArrowInvalid, ValueError):
+            arr = column_array.to_numpy(zero_copy_only=False)
+
+        if arr.dtype != object:
+            return arr
+
+        array_type = column_array.type
+
+        if pa.types.is_list(array_type):
+            dict_columns = getattr(self.config, "DICT_COLUMNS", [])
+            if column_name in dict_columns:
+                return self._convert_struct_array_to_dicts(column_array)
+
+            arr = arr.tolist()
+            embedding_col = getattr(self.config, "EMBEDDING_COLUMN", "title_emb")
+            if column_name == embedding_col:
+                arr = self._handle_embeddings(arr)
+            return np.asarray(arr, dtype=array_type.value_type.to_pandas_dtype())
+
+        elif pa.types.is_string(array_type):
+            return arr.tolist()
+        elif pa.types.is_null(array_type):
+            return arr.tolist()
+        else:
+            raise ValueError(
+                f"Unsupported dtype for column {column_name}: {array_type}"
+            )
+
+    def _convert_struct_array_to_dicts(self, column_array: pa.Array) -> np.ndarray:
+        """Convert PyArrow array of structs to numpy array of dicts."""
+        result = []
+        for item in column_array:
+            if item is None or not item.is_valid:
+                result.append(None)
+            else:
+                # Convert list of structs to list of dicts
+                item_list = item.as_py()  # Convert to Python objects
+                result.append(item_list if item_list is not None else None)
+        return np.array(result, dtype=object)
+
+    def _handle_embeddings(self, embeddings: List) -> List[np.ndarray]:
+        """Handle embedding arrays, generating random embeddings for invalid entries."""
+        embedding_size = getattr(self.config, "EMBEDDING_SIZE", 768)
+        return [
+            (
+                np.random.rand(embedding_size).astype(np.float32)
+                if (
+                    emb is None
+                    or len(emb) == 0
+                    or not isinstance(emb, (list, np.ndarray))
+                )
+                else emb
+            )
+            for emb in embeddings
+        ]
+
+    def _transform_batch_data(
+        self, batch_data: Dict[str, np.ndarray]
+    ) -> Dict[str, Any]:
+        """Transform batch data into DeepLake format."""
+        # Get batch size from the first available column
+        first_col = next(iter(batch_data.keys()))
+        batch_size = len(batch_data[first_col])
+
+        # Helper function to get column data or None array
+        def get_column_or_none(col: str, dtype) -> np.ndarray:
+            if col in batch_data:
+                return batch_data[col]
+            else:
+                return np.array([None] * batch_size, dtype=dtype)
+
+        result = {}
+
+        # Add string columns
+        for col in getattr(self.config, "STRING_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.str_)
+
+        # Add timestamp columns
+        for col in getattr(self.config, "TIMESTAMP_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.int64)
+
+        # Add integer columns
+        for col in getattr(self.config, "INT_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.int32)
+
+        # Add long columns
+        for col in getattr(self.config, "LONG_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.int64)
+
+        # Add float columns
+        for col in getattr(self.config, "FLOAT_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.float32)
+
+        # Add double columns
+        for col in getattr(self.config, "DOUBLE_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.float64)
+
+        # Add boolean columns
+        for col in getattr(self.config, "BOOL_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.bool_)
+
+        # Add array columns (including embeddings)
+        for col in getattr(self.config, "ARRAY_COLUMNS", []):
+            result[col] = get_column_or_none(col, np.float32)
+
+        # Add dict columns (complex arrays as dicts)
+        for col in getattr(self.config, "DICT_COLUMNS", []):
+            if col in batch_data:
+                result[col] = batch_data[col]
+            else:
+                result[col] = np.array([{}] * batch_size, dtype=object)
+
+        # Add special 'name' column if it exists but isn't in other categories
+        if "name" not in result:
+            result["name"] = get_column_or_none("name", np.str_)
+
+        return result
+
+    def process_file(
+        self, file_path: Union[str, bytes], dataset: deeplake.Dataset
+    ) -> None:
+        """Process a single parquet file and append to DeepLake dataset."""
+        if isinstance(file_path, bytes):
+            parquet_file = pq.ParquetFile(BytesIO(file_path))
+            file_name = "bytes_input"
+        else:
+            parquet_file = pq.ParquetFile(file_path)
+            file_name = Path(file_path).name
+
+        total_rows = parquet_file.metadata.num_rows
+        total_batches = (
+            total_rows + self.config.BATCH_SIZE - 1
+        ) // self.config.BATCH_SIZE
+
+        batch_iterator = parquet_file.iter_batches(
+            batch_size=self.config.BATCH_SIZE, columns=self.config.all_columns
+        )
+
+        for batch in tqdm(
+            batch_iterator,
+            desc=f"Processing {file_name}",
+            total=total_batches,
+            position=1,
+            leave=False,
+        ):
+            batch_data = {
+                col: self._convert_arrow_array(batch[col], col)
+                for col in self.config.all_columns
+            }
+
+            transformed_data = self._transform_batch_data(batch_data)
+            dataset.append(transformed_data)
+            dataset.commit()
+
+            del batch_data, transformed_data
+            gc.collect()
+
+
+class DeepLakeManager:
+    """Manages DeepLake dataset creation and configuration."""
+
+    def __init__(self, config: SchemaConfig, s3_path: str):
+        self.config = config
+        self.s3_path = s3_path
+        self._dataset = None
+
+    def _create_schema(self, dataset: deeplake.Dataset) -> None:
+        """Create the dataset schema with proper column types."""
+        print("Creating dataset schema...")
+        for key in getattr(self.config, "STRING_COLUMNS", []):
+            if key == self.config.INVERTED_COLUMN:
+                dataset.add_column(key, deeplake.types.Text(deeplake.types.Inverted))
+            elif key == self.config.UNIQUE_ID_COLUMN:
+                dataset.add_column(key, deeplake.types.Text(deeplake.types.Exact))
+            else:
+                dataset.add_column(key, deeplake.types.Text(chunk_compression=None))
+
+        for col in getattr(self.config, "TIMESTAMP_COLUMNS", []):
+            dataset.add_column(col, "int64")
+
+        for col in getattr(self.config, "LONG_COLUMNS", []):
+            dataset.add_column(col, "int64")
+
+        for col in getattr(self.config, "INT_COLUMNS", []):
+            dataset.add_column(col, "int32")
+
+        for col in getattr(self.config, "FLOAT_COLUMNS", []):
+            dataset.add_column(col, "float32")
+
+        for col in getattr(self.config, "DOUBLE_COLUMNS", []):
+            dataset.add_column(col, "float64")
+
+        for col in getattr(self.config, "BOOL_COLUMNS", []):
+            dataset.add_column(col, deeplake.types.Bool())
+
+        embedding_col = getattr(self.config, "EMBEDDING_COLUMN", "title_emb")
+        embedding_size = getattr(self.config, "EMBEDDING_SIZE", 768)
+        dataset.add_column(
+            embedding_col,
+            deeplake.types.Embedding(
+                size=embedding_size,
+                index_type=deeplake.types.EmbeddingIndex(
+                    deeplake.types.ClusteredQuantized
+                ),
+            ),
+        )
+
+        # Add other simple array columns (non-embedding arrays)
+        for col in getattr(self.config, "ARRAY_COLUMNS", []):
+            if col != embedding_col:
+                # Simple arrays with primitive types
+                pass  # Can be extended if needed
+
+        # Add dict columns (complex arrays with nested structures)
+        for col in getattr(self.config, "DICT_COLUMNS", []):
+            dataset.add_column(col, deeplake.types.Dict())
+
+        dataset.commit()
+
+    def get_dataset(self) -> deeplake.Dataset:
+        """Get or create the DeepLake dataset."""
+        if self._dataset is not None:
+            return self._dataset
+
+        try:
+            self._dataset = deeplake.create(self.s3_path)
+            self._create_schema(self._dataset)
+        except deeplake.LogExistsError:
+            self._dataset = deeplake.open(self.s3_path)
+
+        self._dataset.indexing_mode = deeplake.IndexingMode.Off
+        return self._dataset
+
+
+class ParquetToDeepLakeConverter:
+    """Main converter class orchestrating the conversion process."""
+
+    def __init__(self, s3_path: str, config: SchemaConfig):
+        self.config = config
+        self.db_manager = DeepLakeManager(self.config, s3_path)
+        self.processor = ParquetProcessor(self.config)
+
+    def get_parquet_files(self, folder_path: str) -> List[str]:
+        """Get list of parquet files from folder."""
+        try:
+            files = os.listdir(folder_path)
+            parquet_files = [f for f in files if f.endswith(".parquet")]
+            return parquet_files
+        except FileNotFoundError:
+            print(f"Folder '{folder_path}' not found")
+            return []
+
+    def convert_folder(self, folder_path: str) -> None:
+        """Convert all parquet files in a folder to DeepLake format."""
+        parquet_files = self.get_parquet_files(folder_path)
+        if not parquet_files:
+            print(f"No parquet files found in {folder_path}")
+            return
+
+        dataset = self.db_manager.get_dataset()
+
+        print(f"Found {len(parquet_files)} parquet files")
+        for file_path in tqdm(parquet_files, desc="Converting files", position=0):
+            self.processor.process_file(os.path.join(folder_path, file_path), dataset)
+
+        print("Conversion completed successfully!")
