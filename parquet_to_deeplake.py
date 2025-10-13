@@ -20,34 +20,86 @@ class ParquetProcessor:
         self.config = config
 
     def _convert_arrow_array(
-        self, column_array: pa.Array, column_name: str
-    ) -> np.ndarray:
-        """Convert PyArrow array to numpy with proper type handling."""
+        self, column_array: pa.Array, column_name: str, invalid_indices: set = None
+    ) -> Union[np.ndarray, tuple]:
+        """Convert PyArrow array to numpy with proper type handling.
+
+        For embedding column: returns (filtered_array, invalid_indices_set)
+        For other columns: returns filtered_array (if invalid_indices provided)
+        """
+        embedding_col = self.config.EMBEDDING_COLUMN
+
         try:
             arr = column_array.to_numpy(zero_copy_only=True)
         except (pa.ArrowInvalid, ValueError):
             arr = column_array.to_numpy(zero_copy_only=False)
 
         if arr.dtype != object:
-            return arr
+            if invalid_indices:
+                valid_mask = np.ones(len(arr), dtype=bool)
+                if invalid_indices:
+                    invalid_array = np.array(list(invalid_indices), dtype=np.intp)
+                    valid_mask[invalid_array] = False
+                filtered = arr[valid_mask]
+                return np.ascontiguousarray(filtered) if not filtered.flags['C_CONTIGUOUS'] else filtered
+            return arr if arr.flags['C_CONTIGUOUS'] else np.ascontiguousarray(arr)
 
         array_type = column_array.type
 
         if pa.types.is_list(array_type):
             dict_columns = getattr(self.config, "DICT_COLUMNS", [])
             if column_name in dict_columns:
-                return self._convert_struct_array_to_dicts(column_array)
+                result = self._convert_struct_array_to_dicts(column_array)
+                if invalid_indices:
+                    valid_mask = np.ones(len(result), dtype=bool)
+                    invalid_array = np.array(list(invalid_indices), dtype=np.intp)
+                    valid_mask[invalid_array] = False
+                    filtered = result[valid_mask]
+                    return np.ascontiguousarray(filtered) if not filtered.flags['C_CONTIGUOUS'] else filtered
+                return result if result.flags['C_CONTIGUOUS'] else np.ascontiguousarray(result)
 
             arr = arr.tolist()
-            embedding_col = getattr(self.config, "EMBEDDING_COLUMN", "title_emb")
+
             if column_name == embedding_col:
-                arr = self._handle_embeddings(arr)
-            return np.asarray(arr, dtype=array_type.value_type.to_pandas_dtype())
+                valid_embeddings = []
+                invalid_idx = set()
+
+                for i, emb in enumerate(arr):
+                    if emb is None or not isinstance(emb, (list, np.ndarray)) or len(emb) == 0:
+                        invalid_idx.add(i)
+                    else:
+                        valid_embeddings.append(emb)
+
+                return np.array(valid_embeddings, dtype=object), invalid_idx
+
+            if invalid_indices:
+                # Fast filtering: use numpy boolean mask
+                valid_mask = np.ones(len(arr), dtype=bool)
+                invalid_array = np.array(list(invalid_indices), dtype=np.intp)
+                valid_mask[invalid_array] = False
+                arr = [arr[i] for i, is_valid in enumerate(valid_mask) if is_valid]
+
+            result = np.asarray(arr, dtype=array_type.value_type.to_pandas_dtype())
+            return result if result.flags['C_CONTIGUOUS'] else np.ascontiguousarray(result)
 
         elif pa.types.is_string(array_type):
-            return arr.tolist()
+            result = arr.tolist()
+            if invalid_indices:
+                valid_mask = np.ones(len(result), dtype=bool)
+                invalid_array = np.array(list(invalid_indices), dtype=np.intp)
+                valid_mask[invalid_array] = False
+                result = [result[i] for i, is_valid in enumerate(valid_mask) if is_valid]
+            return result
+
         elif pa.types.is_null(array_type):
-            return arr.tolist()
+            result = arr.tolist()
+            if invalid_indices:
+                valid_mask = np.ones(len(result), dtype=bool)
+                invalid_array = np.array(list(invalid_indices), dtype=np.intp)
+                valid_mask[invalid_array] = False
+                result = [result[i] for i, is_valid in enumerate(valid_mask) if is_valid]
+            return result
+
         else:
             raise ValueError(
                 f"Unsupported dtype for column {column_name}: {array_type}"
@@ -64,22 +116,6 @@ class ParquetProcessor:
                 item_list = item.as_py()  # Convert to Python objects
                 result.append(item_list if item_list is not None else None)
         return np.array(result, dtype=object)
-
-    def _handle_embeddings(self, embeddings: List) -> List[np.ndarray]:
-        """Handle embedding arrays, generating random embeddings for invalid entries."""
-        embedding_size = getattr(self.config, "EMBEDDING_SIZE", 768)
-        return [
-            (
-                np.random.rand(embedding_size).astype(np.float32)
-                if (
-                    emb is None
-                    or len(emb) == 0
-                    or not isinstance(emb, (list, np.ndarray))
-                )
-                else emb
-            )
-            for emb in embeddings
-        ]
 
     def _transform_batch_data(
         self, batch_data: Dict[str, np.ndarray]
@@ -170,10 +206,20 @@ class ParquetProcessor:
             position=1,
             leave=False,
         ):
-            batch_data = {
-                col: self._convert_arrow_array(batch[col], col)
-                for col in self.config.all_columns
-            }
+            embedding_col = self.config.EMBEDDING_COLUMN
+            embedding_data, invalid_indices = self._convert_arrow_array(
+                batch[embedding_col], embedding_col
+            )
+
+            if len(embedding_data) == 0:
+                continue
+
+            batch_data = {embedding_col: embedding_data}
+            for col in self.config.all_columns:
+                if col != embedding_col:
+                    batch_data[col] = self._convert_arrow_array(
+                        batch[col], col, invalid_indices
+                    )
 
             transformed_data = self._transform_batch_data(batch_data)
             dataset.append(transformed_data)
