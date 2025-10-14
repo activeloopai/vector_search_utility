@@ -110,20 +110,23 @@ def main():
         help="The column to use as unique ID for each record",
         default="video_id",
     )
+    parser.add_argument(
+        "--upsert",
+        action="store_true",
+        help="Enable upsert mode: update existing records or append new ones based on unique-id-column",
+        default=False,
+    )
 
     args = parser.parse_args()
 
-    # Validate input sources
     if not args.source and not args.files:
         parser.error("Either --source or --files must be provided")
 
-    # Validate schema file exists
     schema_path = Path(args.schema)
     if not schema_path.exists():
         print(f"Error: Schema file not found at {args.schema}")
         return
 
-    # Parse schema
     print(f"Parsing schema from {args.schema}...")
     config = parse_schema_file(
         args.schema,
@@ -133,7 +136,6 @@ def main():
         args.unique_id_column,
     )
 
-    # Display schema summary
     print(f"\nParsed Schema Configuration:")
     print(f"  String columns: {len(config.STRING_COLUMNS)}")
     print(f"  Integer columns: {len(config.INT_COLUMNS)}")
@@ -150,21 +152,23 @@ def main():
     print(f"  Embedding size: {config.EMBEDDING_SIZE}")
     print(f"  Total columns: {len(config.all_columns)}\n")
 
-    # Initialize converter
     converter = ParquetToDeepLakeConverter(args.output, config)
 
-    # Process files based on input method
-    if args.files:
+    if args.upsert and not args.files:
+        parser.error("--upsert mode requires --files (list of parquet files)")
+
+    if args.upsert:
+        print(f"Upserting {len(args.files)} parquet files to {args.output}...")
+        converter.upsert_files(args.files)
+    elif args.files:
         print(f"Converting {len(args.files)} parquet files to {args.output}...")
         converter.convert_files(args.files)
     else:
         print(f"Converting parquet files from {args.source} to {args.output}...")
         converter.convert_folder(args.source)
 
-    # Enable indexing
     enable_indexing(args.output)
 
-    # Notify API about dataset update
     try:
         if args.files:
             update_dataset_request(args.org_id, args.ds_name)

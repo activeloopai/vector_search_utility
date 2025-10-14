@@ -201,7 +201,7 @@ class ParquetProcessor:
 
         for batch in tqdm(
             batch_iterator,
-            desc=f"Processing {file_name}",
+            # desc=f"Processing {file_name}",
             total=total_batches,
             position=1,
             leave=False,
@@ -227,6 +227,121 @@ class ParquetProcessor:
 
             del batch_data, transformed_data
             gc.collect()
+
+    def process_file_upsert(
+        self, file_path: Union[str, bytes], dataset: deeplake.Dataset
+    ) -> None:
+        """Process a single parquet file with upsert logic (update or append)."""
+        if isinstance(file_path, bytes):
+            parquet_file = pq.ParquetFile(BytesIO(file_path))
+            file_name = "bytes_input"
+        else:
+            parquet_file = pq.ParquetFile(file_path)
+            file_name = Path(file_path).name
+
+        total_rows = parquet_file.metadata.num_rows
+        total_batches = (
+            total_rows + self.config.BATCH_SIZE - 1
+        ) // self.config.BATCH_SIZE
+
+        batch_iterator = parquet_file.iter_batches(
+            batch_size=self.config.BATCH_SIZE, columns=self.config.all_columns
+        )
+
+        unique_id_col = self.config.UNIQUE_ID_COLUMN
+        total_updated = 0
+        total_appended = 0
+
+        for batch in tqdm(
+            batch_iterator,
+            # desc=f"Upserting {file_name}",
+            total=total_batches,
+            position=1,
+            leave=False,
+        ):
+            embedding_col = self.config.EMBEDDING_COLUMN
+            embedding_data, invalid_indices = self._convert_arrow_array(
+                batch[embedding_col], embedding_col
+            )
+
+            if len(embedding_data) == 0:
+                continue
+
+            batch_data = {embedding_col: embedding_data}
+            for col in self.config.all_columns:
+                if col != embedding_col:
+                    batch_data[col] = self._convert_arrow_array(
+                        batch[col], col, invalid_indices
+                    )
+
+            unique_ids = batch_data[unique_id_col]
+            if isinstance(unique_ids, np.ndarray):
+                unique_ids = unique_ids.tolist()
+
+            existing_indices = self._find_existing_records(dataset, unique_id_col, unique_ids)
+
+            records_to_update = {}
+            records_to_append = []
+
+            for batch_idx, uid in enumerate(unique_ids):
+                if uid in existing_indices:
+                    records_to_update[uid] = batch_idx
+                else:
+                    records_to_append.append(batch_idx)
+
+            if records_to_update:
+                for uid, batch_idx in records_to_update.items():
+                    dataset_idx = existing_indices[uid]
+                    self._update_record(dataset, dataset_idx, batch_data, batch_idx)
+                total_updated += len(records_to_update)
+
+            if records_to_append:
+                new_records_data = self._extract_records_by_indices(batch_data, records_to_append)
+                transformed_data = self._transform_batch_data(new_records_data)
+                dataset.append(transformed_data)
+                total_appended += len(records_to_append)
+
+            dataset.commit()
+
+            del batch_data
+            gc.collect()
+
+
+    def _find_existing_records(
+        self, dataset: deeplake.Dataset, unique_id_col: str, unique_ids: List[str]
+    ) -> Dict[str, int]:
+        """Find existing records by unique IDs and return mapping of unique_id -> dataset_index."""
+        str_ids = ', '.join([f"'{id}'" for id in unique_ids])
+        view = dataset.query(f"SELECT * from (SELECT {unique_id_col}, ROW_NUMBER() as r_id) WHERE {unique_id_col} IN ({str_ids})")
+
+        view.summary()
+        found_ids = view[unique_id_col][:]
+        row_numbers = view['r_id'][:]
+
+        return {
+            uid: row_num for uid, row_num in zip(found_ids, row_numbers)
+        }
+
+    def _update_record(
+        self, dataset: deeplake.Dataset, dataset_idx: int, batch_data: Dict[str, Any], batch_idx: int
+    ) -> None:
+        """Update a single record in the dataset."""
+        for col, values in batch_data.items():
+            dataset[col][dataset_idx] = values[batch_idx]
+
+    def _extract_records_by_indices(
+        self, batch_data: Dict[str, Any], indices: List[int]
+    ) -> Dict[str, Any]:
+        """Extract specific records from batch data by indices."""
+        extracted = {}
+        for col, values in batch_data.items():
+            if isinstance(values, np.ndarray):
+                extracted[col] = values[indices]
+            elif isinstance(values, list):
+                extracted[col] = [values[i] for i in indices]
+            else:
+                extracted[col] = values[indices]
+        return extracted
 
 
 class DeepLakeManager:
@@ -281,7 +396,6 @@ class DeepLakeManager:
         # Add other simple array columns (non-embedding arrays)
         for col in getattr(self.config, "ARRAY_COLUMNS", []):
             if col != embedding_col:
-                # Simple arrays with primitive types
                 pass  # Can be extended if needed
 
         # Add dict columns (complex arrays with nested structures)
@@ -354,3 +468,23 @@ class ParquetToDeepLakeConverter:
             self.processor.process_file(file_path, dataset)
 
         print("Conversion completed successfully!")
+
+    def upsert_files(self, file_paths: List[str]) -> None:
+        """Upsert a list of parquet files to DeepLake format (update existing or append new).
+
+        Args:
+            file_paths: List of full paths to parquet files
+        """
+        if not file_paths:
+            print("No parquet files provided")
+            return
+
+        dataset = self.db_manager.get_dataset()
+
+        for file_path in tqdm(file_paths, desc="Upserting files", position=0):
+            if not os.path.exists(file_path):
+                print(f"Warning: File not found, skipping: {file_path}")
+                continue
+            self.processor.process_file_upsert(file_path, dataset)
+
+        print("✓ Upsert completed successfully!")
