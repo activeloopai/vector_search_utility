@@ -62,6 +62,7 @@ class ParquetProcessor:
             # Transform and append
             transformed_data = self.transformer.transform(batch_data)
             dataset.append(transformed_data)
+            dataset.indexing_mode = deeplake.IndexingMode.Off
             dataset.commit()
 
         self.batch_processor.process_batches(
@@ -98,43 +99,36 @@ class ParquetProcessor:
                     converter = self.converter_factory.get_converter(batch[col], col)
                     batch_data[col] = converter.convert(batch[col], col, invalid_indices)
 
-            # Get unique IDs and find existing records
+            # Get unique IDs from batch
             unique_ids = batch_data[self.config.UNIQUE_ID_COLUMN]
             if hasattr(unique_ids, 'tolist'):
                 unique_ids = unique_ids.tolist()
 
-            existing_indices = upsert_handler.find_existing_records(unique_ids)
-
-            # Separate records into update and append
-            records_to_update = {}
-            records_to_append = []
-
+            # Deduplicate input batch - keep only the latest occurrence of each unique_id
+            seen_ids = {}
+            unique_batch_indices = []
             for batch_idx, uid in enumerate(unique_ids):
-                if uid in existing_indices:
-                    records_to_update[uid] = batch_idx
-                else:
-                    records_to_append.append(batch_idx)
+                # Always keep the latest occurrence (overwrite previous)
+                if uid in seen_ids:
+                    unique_batch_indices.remove(seen_ids[uid])
+                seen_ids[uid] = batch_idx
+                unique_batch_indices.append(batch_idx)
 
-            # Update existing records (batch operation for performance)
-            if records_to_update:
-                dataset_indices = []
-                batch_indices = []
-                import time
-                start_time = time.time()
-                for uid, batch_idx in records_to_update.items():
-                    dataset_indices.append(existing_indices[uid])
-                    batch_indices.append(batch_idx)
+            # Extract deduplicated data
+            deduplicated_data = upsert_handler.extract_records_by_indices(
+                batch_data, unique_batch_indices
+            )
+            deduplicated_ids = [unique_ids[i] for i in unique_batch_indices]
 
-                upsert_handler.update_records_batch(dataset_indices, batch_data, batch_indices)
+            # Find existing records in dataset
+            existing_indices = upsert_handler.find_existing_records(deduplicated_ids)
+            if existing_indices:
+                dataset_indices_to_delete = list(existing_indices.values())
+                upsert_handler.delete_records_batch(dataset_indices_to_delete)
 
-            # Append new records
-            if records_to_append:
-                new_records_data = upsert_handler.extract_records_by_indices(
-                    batch_data, records_to_append
-                )
-                transformed_data = self.transformer.transform(new_records_data)
-                dataset.append(transformed_data)
-
+            transformed_data = self.transformer.transform(deduplicated_data)
+            dataset.append(transformed_data)
+            dataset.indexing_mode = deeplake.IndexingMode.Always
             dataset.commit()
 
         self.batch_processor.process_batches(

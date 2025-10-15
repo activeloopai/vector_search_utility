@@ -97,6 +97,18 @@ class UpsertHandler:
                 extracted[col] = values[indices]
         return extracted
 
+    def delete_records_batch(self, dataset_indices: List[int]) -> None:
+        """Delete multiple records from the dataset efficiently.
+
+        Args:
+            dataset_indices: List of dataset row indices to delete (will be sorted in reverse)
+        """
+        # Sort in reverse order to avoid index shifting during deletion
+        sorted_indices = sorted(dataset_indices, reverse=True)
+        for idx in sorted_indices:
+            self.dataset.delete(idx)
+
+
     def append_records(self, records_data: Dict[str, Any]) -> int:
         """Append new records to the dataset.
 
