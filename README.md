@@ -26,7 +26,16 @@ Process all `.parquet` files in a directory:
 python main.py \
     --schema schema.txt \
     --source /path/to/parquet/folder \
-    --output s3://bucket/dataset
+    --output s3://bucket/dataset \
+    --org-id=<org_id> --ds-name=<ds_name>
+```
+
+```bash
+python main.py \
+    --schema schema.txt \
+    --source s3://<bucket>/path \
+    --output s3://bucket/dataset \
+    --org-id=<org_id> --ds-name=<ds_name>
 ```
 
 ### Option 2: Convert Specific Files
@@ -37,7 +46,8 @@ Process a specific list of parquet files (space-separated):
 python main.py \
     --schema schema.txt \
     --files /path/file1.parquet /path/file2.parquet /path/file3.parquet \
-    --output s3://bucket/dataset
+    --output s3://bucket/dataset \
+    --org-id=<org_id> --ds-name=<ds_name>
 ```
 
 **Important**: Files must be **space-separated**, not comma-separated.
@@ -52,7 +62,8 @@ python main.py \
     --embedding title_emb \
     --embedding-size 768 \
     --inverted-column title1 \
-    --unique-id-column video_id
+    --unique-id-column video_id \
+    --org-id=<org_id> --ds-name=<ds_name>
 ```
 
 ## Command-Line Arguments

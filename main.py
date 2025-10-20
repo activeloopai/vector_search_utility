@@ -116,6 +116,12 @@ def main():
         help="Enable upsert mode: update existing records or append new ones based on unique-id-column",
         default=False,
     )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        help="Number of parallel workers for processing (default: 1, only for append mode)",
+        default=1,
+    )
 
     args = parser.parse_args()
 
@@ -152,7 +158,7 @@ def main():
     print(f"  Embedding size: {config.EMBEDDING_SIZE}")
     print(f"  Total columns: {len(config.all_columns)}\n")
 
-    converter = ParquetToDeepLakeConverter(args.output, config)
+    converter = ParquetToDeepLakeConverter(args.output, config, num_workers=args.num_workers)
 
     if args.upsert and not args.files:
         parser.error("--upsert mode requires --files (list of parquet files)")
