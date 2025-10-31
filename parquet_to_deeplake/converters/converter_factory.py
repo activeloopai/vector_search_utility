@@ -42,7 +42,7 @@ class ConverterFactory:
         array_type = column_array.type
 
         # Primitive types (not object dtype)
-        if arr.dtype != object:
+        if arr.dtype != object or pa.types.is_primitive(array_type):
             return PrimitiveArrayConverter()
 
         # List types

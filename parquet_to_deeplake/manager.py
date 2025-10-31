@@ -141,7 +141,6 @@ class ParquetToDeepLakeConverter:
             file_paths: List of file paths to process
             mode: Processing mode ('append' or 'upsert')
         """
-        file_paths = file_paths[:600]
         # Prepare arguments for workers
         worker_args = [
             (file_path, self.s3_path, self.config, mode)
