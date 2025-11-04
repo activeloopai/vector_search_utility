@@ -284,3 +284,74 @@ main.py
   │       └─ process_file (file iteration)
   └─ parse_schema_file (schema parsing)
 ```
+
+## Data Flow Examples
+
+### 1. Initial Ingest (Create New Dataset)
+
+Creates a new DeepLake dataset from a folder of parquet files:
+
+```bash
+python3 main.py \
+    --schema=schema.txt \
+    --source=s3://path/to/short \
+    --output=s3://path/to/scripts/ds \
+    --org-id=scripts \
+    --ds-name=ds \
+    --num-workers=6
+```
+
+**When to use**: First-time data load into a new dataset.
+
+### 2. Append (Add New Data)
+
+Adds additional data to an existing dataset without modifying existing records:
+
+```bash
+python3 main.py \
+    --schema=schema.txt \
+    --output=s3://path/to/scripts/ds \
+    --org-id=scripts \
+    --ds-name=ds \
+    --files \
+        /path/to/new/part-00001.parquet \
+        /path/to/new/part-00002.parquet \
+        /path/to/new/part-00003.parquet
+```
+
+**When to use**: Adding new records to an existing dataset (no duplicates expected). Does not check for existing records.
+
+### 3. Upsert (Update or Insert)
+
+Updates existing records or inserts new ones based on the unique ID column:
+
+#### Local Files
+
+```bash
+python3 main.py \
+    --schema=schema.txt \
+    --output=s3://path/to/scripts/ds \
+    --org-id=scripts \
+    --ds-name=ds \
+    --files \
+        /path/to/upsert_data/part-6fb66e36-5e67-42bc-89d4-7147c139a20d-1993-1-c000.snappy.parquet \
+        /path/to/upsert_data/part-6fb66e36-5e67-42bc-89d4-7147c139a20d-2003-1-c000.snappy.parquet \
+        /path/to/upsert_data/part-6fb66e36-5e67-42bc-89d4-7147c139a20d-2007-1-c000.snappy.parquet \
+    --upsert
+```
+
+#### S3 Files
+
+```bash
+python3 main.py \
+    --schema=schema.txt \
+    --output=s3://path/to/scripts/ds \
+    --org-id=scripts \
+    --ds-name=ds \
+    --files \
+        s3://data/short/part-00000-6fb66e36-5e67-42bc-89d4-7147c139a20d-1375-1-c000.snappy.parquet \
+        s3://data/short/part-00004-6fb66e36-5e67-42bc-89d4-7147c139a20d-1399-1-c000.snappy.parquet \
+    --upsert
+```
+
+**When to use**: Updating existing records or handling incremental updates with potential duplicates.
