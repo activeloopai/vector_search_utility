@@ -1,0 +1,6 @@
+deeplake
+boto3
+pyarrow
+tqdm
+azure-storage-blob
+azure-identity
