@@ -1,8 +1,18 @@
 """Schema parser for converting schema.txt to DeepLake SchemaConfig."""
 
 import re
-from dataclasses import dataclass
-from typing import List, Tuple
+from dataclasses import dataclass, field
+from typing import List, Tuple, Optional
+
+
+@dataclass
+class EmbeddingConfig:
+    """Configuration for a single embedding column."""
+
+    column_name: str
+    size: int = 768
+    quantized: bool = False
+    matrix: bool = False
 
 
 @dataclass
@@ -18,11 +28,25 @@ class SchemaConfig:
     TIMESTAMP_COLUMNS: List[str]
     ARRAY_COLUMNS: List[str]  # Simple arrays (e.g., embeddings with primitive types)
     DICT_COLUMNS: List[str]  # Complex arrays with struct/nested types
-    EMBEDDING_COLUMN: str
-    EMBEDDING_SIZE: int
-    INVERTED_COLUMN: str
-    UNIQUE_ID_COLUMN: str
+    EMBEDDING_COLUMNS: List[EmbeddingConfig]  # List of embedding configurations
+    BM25_COLUMN: str
     BATCH_SIZE: int = 200_000  # Default batch size for processing
+
+    # Backward compatibility properties
+    @property
+    def EMBEDDING_COLUMN(self) -> str:
+        """Return the first embedding column name for backward compatibility."""
+        return self.EMBEDDING_COLUMNS[0].column_name if self.EMBEDDING_COLUMNS else ""
+
+    @property
+    def EMBEDDING_SIZE(self) -> int:
+        """Return the first embedding size for backward compatibility."""
+        return self.EMBEDDING_COLUMNS[0].size if self.EMBEDDING_COLUMNS else 768
+
+    @property
+    def embedding_column_names(self) -> List[str]:
+        """Return list of all embedding column names."""
+        return [emb.column_name for emb in self.EMBEDDING_COLUMNS]
 
     @property
     def all_columns(self) -> List[str]:
@@ -56,26 +80,45 @@ class SchemaParser:
     def __init__(
         self,
         schema_path: str,
-        embedding_column: str = "title_emb",
+        embedding_configs: Optional[List[EmbeddingConfig]] = None,
+        embedding_column: Optional[str] = None,
         embedding_size: int = 768,
-        inverted_column: str = "title1",
-        unique_id_column: str = "video_id",
+        bm25_column: str = "title1",
     ):
         """
         Initialize schema parser.
 
         Args:
             schema_path: Path to schema.txt file
-            embedding_column: Name of the embedding column
-            embedding_size: Size of embedding vectors
-            inverted_column: Name of the column to index with inverted index
-            unique_id_column: Name of the column to use as unique ID
+            embedding_configs: List of EmbeddingConfig objects (preferred)
+            embedding_column: Name of the embedding column (legacy, for backward compatibility)
+            embedding_size: Size of embedding vectors (legacy, for backward compatibility)
+            bm25_column: Name of the column to index with bm25 index
         """
         self.schema_path = schema_path
-        self.embedding_column = embedding_column
-        self.embedding_size = embedding_size
-        self.inverted_column = inverted_column
-        self.unique_id_column = unique_id_column
+        self.bm25_column = bm25_column
+
+        # Handle backward compatibility: if embedding_configs not provided, use legacy params
+        if embedding_configs is not None:
+            self.embedding_configs = embedding_configs
+        elif embedding_column is not None:
+            # Legacy mode: single embedding column
+            self.embedding_configs = [
+                EmbeddingConfig(
+                    column_name=embedding_column,
+                    size=embedding_size,
+                    quantized=False
+                )
+            ]
+        else:
+            # Default: single embedding with default name
+            self.embedding_configs = [
+                EmbeddingConfig(
+                    column_name="title_emb",
+                    size=768,
+                    quantized=False
+                )
+            ]
 
     def parse(self) -> SchemaConfig:
         """Parse schema file and return SchemaConfig."""
@@ -121,10 +164,8 @@ class SchemaParser:
             TIMESTAMP_COLUMNS=columns_by_type["TIMESTAMP"],
             ARRAY_COLUMNS=columns_by_type["ARRAY"],
             DICT_COLUMNS=columns_by_type["DICT"],
-            EMBEDDING_COLUMN=self.embedding_column,
-            EMBEDDING_SIZE=self.embedding_size,
-            INVERTED_COLUMN=self.inverted_column,
-            UNIQUE_ID_COLUMN=self.unique_id_column,
+            EMBEDDING_COLUMNS=self.embedding_configs,
+            BM25_COLUMN=self.bm25_column,
             BATCH_SIZE=200_000,
         )
 
@@ -156,25 +197,40 @@ class SchemaParser:
 
 def parse_schema_file(
     schema_path: str,
-    embedding_column: str = "title_emb",
+    embedding_configs: Optional[List[EmbeddingConfig]] = None,
+    embedding_column: Optional[str] = None,
     embedding_size: int = 768,
-    inverted_column: str = "title1",
-    unique_id_column: str = "video_id",
+    bm25_column: str = "title1",
 ) -> SchemaConfig:
     """
     Convenience function to parse a schema file.
 
     Args:
         schema_path: Path to schema.txt file
-        embedding_column: Name of the embedding column
-        embedding_size: Size of embedding vectors
-        inverted_column: Name of the column to index with inverted index
-        unique_id_column: Name of the column to use as unique ID
+        embedding_configs: List of EmbeddingConfig objects (preferred way)
+        embedding_column: Name of the embedding column (legacy, for backward compatibility)
+        embedding_size: Size of embedding vectors (legacy, for backward compatibility)
+        bm25_column: Name of the column to index with bm25 index
 
     Returns:
         SchemaConfig object
+
+    Examples:
+        # New way: multiple embeddings with different configurations
+        embeddings = [
+            EmbeddingConfig("title_emb", size=768, quantized=False),
+            EmbeddingConfig("description_emb", size=1024, quantized=True),
+        ]
+        config = parse_schema_file("schema.txt", embedding_configs=embeddings)
+
+        # Legacy way: single embedding (backward compatible)
+        config = parse_schema_file("schema.txt", embedding_column="title_emb", embedding_size=768)
     """
     parser = SchemaParser(
-        schema_path, embedding_column, embedding_size, inverted_column, unique_id_column
+        schema_path=schema_path,
+        embedding_configs=embedding_configs,
+        embedding_column=embedding_column,
+        embedding_size=embedding_size,
+        bm25_column=bm25_column,
     )
     return parser.parse()

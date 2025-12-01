@@ -62,8 +62,6 @@ converter = ParquetToDeepLakeConverter("s3://your-bucket/dataset", config)
 # Convert files
 converter.convert_files(["/path/to/file1.parquet", "/path/to/file2.parquet"])
 
-# Or upsert files
-converter.upsert_files(["/path/to/file.parquet"])
 ```
 
 ### Advanced Usage (Using Individual Components)

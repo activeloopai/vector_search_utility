@@ -82,13 +82,13 @@ class PrimitiveArrayConverter(ArrowConverter):
 class ListArrayConverter(ArrowConverter):
     """Converter for list/array types."""
 
-    def __init__(self, embedding_column: Optional[str] = None):
+    def __init__(self, embedding_columns: Optional[Set[str]] = None):
         """Initialize converter.
 
         Args:
-            embedding_column: Name of embedding column (needs special handling)
+            embedding_columns: Set of embedding column names (need special handling)
         """
-        self.embedding_column = embedding_column
+        self.embedding_columns = embedding_columns or set()
 
     def convert(
         self, column_array: pa.Array, column_name: str, invalid_indices: Optional[Set[int]] = None
@@ -106,8 +106,8 @@ class ListArrayConverter(ArrowConverter):
         """
         arr = self._to_numpy_safe(column_array).tolist()
 
-        # Special handling for embedding column
-        if column_name == self.embedding_column:
+        # Special handling for embedding columns
+        if column_name in self.embedding_columns:
             return self._convert_embedding_array(arr)
 
         # Apply filtering if needed

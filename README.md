@@ -13,7 +13,45 @@ This utility converts Parquet files to DeepLake format with embedding support, a
 ## Installation
 
 ```bash
-pip install deeplake pyarrow numpy tqdm
+pip install -r requirements.txt
+```
+
+Or install individually:
+
+```bash
+pip install deeplake pyarrow boto3 tqdm azure-storage-blob azure-identity
+```
+
+## Configuration
+
+### Environment Variables
+
+**For S3 (AWS):**
+- Standard AWS credentials (configure via `aws configure` or environment variables)
+
+**For Azure Blob Storage:**
+- `AZURE_CLIENT_ID`: Azure service principal client ID
+- `AZURE_CLIENT_SECRET`: Azure service principal client secret
+- `AZURE_TENANT_ID`: Azure tenant ID
+
+**For DeepLake:**
+- `ACTIVELOOP_TOKEN`: Your Activeloop authentication token
+
+### Azure Path Format
+
+Azure paths should follow this format:
+```
+azure://<storage_account_name>/<container_name>/<blob_path>
+```
+
+Example:
+```
+azure://mystorageaccount/mycontainer/data/file.parquet
+```
+
+You can also use the shorter `az://` prefix:
+```
+az://mystorageaccount/mycontainer/data/file.parquet
 ```
 
 ## Usage
@@ -38,6 +76,15 @@ python main.py \
     --org-id=<org_id> --ds-name=<ds_name>
 ```
 
+**Azure Blob Storage:**
+```bash
+python main.py \
+    --schema schema.txt \
+    --source azure://<storage_account>/container/path \
+    --output s3://bucket/dataset \
+    --org-id=<org_id> --ds-name=<ds_name>
+```
+
 ### Option 2: Convert Specific Files
 
 Process a specific list of parquet files (space-separated):
@@ -52,8 +99,18 @@ python main.py \
 
 **Important**: Files must be **space-separated**, not comma-separated.
 
+**Azure Blob Storage Files:**
+```bash
+python main.py \
+    --schema schema.txt \
+    --files azure://account/container/file1.parquet azure://account/container/file2.parquet \
+    --output s3://bucket/dataset \
+    --org-id=<org_id> --ds-name=<ds_name>
+```
+
 ### Full Command with All Options
 
+**Single Embedding (Legacy):**
 ```bash
 python main.py \
     --schema schema.txt \
@@ -61,6 +118,18 @@ python main.py \
     --output s3://bucket/dataset \
     --embedding title_emb \
     --embedding-size 768 \
+    --inverted-column title1 \
+    --unique-id-column video_id \
+    --org-id=<org_id> --ds-name=<ds_name>
+```
+
+**Multiple Embeddings (Recommended):**
+```bash
+python main.py \
+    --schema schema.txt \
+    --source /path/to/parquet/folder \
+    --output s3://bucket/dataset \
+    --embeddings '[{"column_name":"title_emb","size":768,"quantized":false},{"column_name":"description_emb","size":1024,"quantized":true}]' \
     --inverted-column title1 \
     --unique-id-column video_id \
     --org-id=<org_id> --ds-name=<ds_name>
@@ -74,12 +143,44 @@ python main.py \
 | `--source`           | Conditional* | -           | Source folder containing parquet files           |
 | `--files`            | Conditional* | -           | List of parquet file paths (space-separated)     |
 | `--output`           | Yes          | -           | Output DeepLake dataset path (local or S3)       |
-| `--embedding`        | No           | `title_emb` | Name of the embedding column                     |
-| `--embedding-size`   | No           | `768`       | Dimension size of embedding vectors              |
+| `--embeddings`       | No           | -           | JSON array of embedding configs (see below)      |
+| `--embedding`        | No           | -           | (Legacy) Single embedding column name            |
+| `--embedding-size`   | No           | `768`       | (Legacy) Dimension size of embedding vectors     |
 | `--inverted-column`  | No           | `title1`    | String column to index with inverted index       |
 | `--unique-id-column` | No           | `video_id`  | Column to use as unique identifier               |
+| `--num-workers`      | No           | `1`         | Number of parallel workers (append mode only)    |
+| `--upsert`           | No           | `False`     | Enable upsert mode for updating existing records |
 
 \* Either `--source` or `--files` must be provided (not both)
+
+### Multiple Embedding Configurations
+
+The `--embeddings` argument accepts a JSON array with the following structure:
+
+```json
+[
+  {
+    "column_name": "title_emb",
+    "size": 768,
+    "quantized": false
+  },
+  {
+    "column_name": "description_emb",
+    "size": 1024,
+    "quantized": true
+  }
+]
+```
+
+**Fields:**
+- `column_name` (required): Name of the embedding column in your parquet files
+- `size` (optional, default: 768): Dimension size of the embedding vectors
+- `quantized` (optional, default: false): Whether to use quantized index for this embedding
+
+**Example:**
+```bash
+--embeddings '[{"column_name":"title_emb","size":768,"quantized":false},{"column_name":"desc_emb","size":1024,"quantized":true}]'
+```
 
 ## Schema File Format
 
@@ -215,17 +316,18 @@ Conversion completed successfully!
 
 You can also use the converter programmatically:
 
+### Single Embedding (Legacy):
+
 ```python
 from parquet_to_deeplake import ParquetToDeepLakeConverter
 from schema_parser import parse_schema_file
 
-# Parse schema
+# Parse schema with single embedding
 config = parse_schema_file(
     "schema.txt",
     embedding_column="title_emb",
     embedding_size=768,
-    inverted_column="title1",
-    unique_id_column="video_id"
+    bm25_column="title1",
 )
 
 # Create converter
@@ -240,6 +342,33 @@ file_list = [
     "/path/file2.parquet"
 ]
 converter.convert_files(file_list)
+```
+
+### Multiple Embeddings (Recommended):
+
+```python
+from parquet_to_deeplake import ParquetToDeepLakeConverter
+from schema_parser import parse_schema_file, EmbeddingConfig
+
+# Define multiple embedding configurations
+embeddings = [
+    EmbeddingConfig(column_name="title_emb", size=768, quantized=False),
+    EmbeddingConfig(column_name="description_emb", size=1024, quantized=True),
+    EmbeddingConfig(column_name="thumbnail_emb", size=512, quantized=False),
+]
+
+# Parse schema with multiple embeddings
+config = parse_schema_file(
+    "schema.txt",
+    embedding_configs=embeddings,
+    bm25_column="title1",
+)
+
+# Create converter
+converter = ParquetToDeepLakeConverter("s3://bucket/dataset", config)
+
+# Convert folder
+converter.convert_folder("/path/to/folder")
 ```
 
 ## Troubleshooting
@@ -351,6 +480,20 @@ python3 main.py \
     --files \
         s3://data/short/part-00000-6fb66e36-5e67-42bc-89d4-7147c139a20d-1375-1-c000.snappy.parquet \
         s3://data/short/part-00004-6fb66e36-5e67-42bc-89d4-7147c139a20d-1399-1-c000.snappy.parquet \
+    --upsert
+```
+
+#### Azure Blob Storage Files
+
+```bash
+python3 main.py \
+    --schema=schema.txt \
+    --output=s3://path/to/scripts/ds \
+    --org-id=scripts \
+    --ds-name=ds \
+    --files \
+        azure://mystorageaccount/mycontainer/data/part-00000.snappy.parquet \
+        azure://mystorageaccount/mycontainer/data/part-00001.snappy.parquet \
     --upsert
 ```
 

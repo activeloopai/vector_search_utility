@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 from pathlib import Path
 from typing import List, Optional
@@ -6,7 +7,7 @@ from typing import List, Optional
 import deeplake
 import requests
 
-from schema_parser import parse_schema_file
+from schema_parser import parse_schema_file, EmbeddingConfig
 from parquet_to_deeplake import ParquetToDeepLakeConverter
 
 
@@ -72,49 +73,31 @@ def main():
         help="Source folder containing parquet files",
     )
     parser.add_argument(
-        "--files",
-        type=str,
-        nargs="+",
-        help="List of parquet file paths to process",
-    )
-    parser.add_argument(
-        "--org-id",
-        type=str,
-        required=True,
-        help="Organization ID for API update notification",
-    )
-    parser.add_argument(
-        "--ds-name",
-        type=str,
-        required=True,
-        help="Dataset name for API update notification",
-    )
-    parser.add_argument(
         "--output", type=str, required=True, help="Output DeepLake dataset path"
     )
     parser.add_argument(
-        "--embedding", type=str, help="Embedding column name", default="title_emb"
-    )
-    parser.add_argument(
-        "--embedding-size", type=int, help="Size of the embedding vectors", default=768
-    )
-    parser.add_argument(
-        "--inverted-column",
+        "--embeddings",
         type=str,
-        help="The string column to index with inverted index",
+        help='JSON string with embedding configurations, e.g., \'[{"column_name":"title_emb","size":768,"quantized":false}]\'',
+        default=None,
+    )
+    parser.add_argument(
+        "--embedding",
+        type=str,
+        help="(Legacy) Single embedding column name (for backward compatibility)",
+        default=None,
+    )
+    parser.add_argument(
+        "--embedding-size",
+        type=int,
+        help="(Legacy) Size of the embedding vectors (for backward compatibility)",
+        default=768
+    )
+    parser.add_argument(
+        "--bm25-column",
+        type=str,
+        help="The string column to index with bm25 index",
         default="title1",
-    )
-    parser.add_argument(
-        "--unique-id-column",
-        type=str,
-        help="The column to use as unique ID for each record",
-        default="video_id",
-    )
-    parser.add_argument(
-        "--upsert",
-        action="store_true",
-        help="Enable upsert mode: update existing records or append new ones based on unique-id-column",
-        default=False,
     )
     parser.add_argument(
         "--num-workers",
@@ -134,12 +117,32 @@ def main():
         return
 
     print(f"Parsing schema from {args.schema}...")
+
+    # Parse embedding configurations
+    embedding_configs = None
+    if args.embeddings:
+        # New way: JSON configuration for multiple embeddings
+        try:
+            embeddings_list = json.loads(args.embeddings)
+            embedding_configs = [
+                EmbeddingConfig(
+                    column_name=emb["column_name"],
+                    size=emb.get("size", 768),
+                    quantized=emb.get("quantized", False)
+                )
+                for emb in embeddings_list
+            ]
+        except (json.JSONDecodeError, KeyError) as e:
+            print(f"Error parsing --embeddings JSON: {e}")
+            print("Expected format: '[{\"column_name\":\"title_emb\",\"size\":768,\"quantized\":false}]'")
+            return
+
     config = parse_schema_file(
         args.schema,
-        args.embedding,
-        args.embedding_size,
-        args.inverted_column,
-        args.unique_id_column,
+        embedding_configs=embedding_configs,
+        embedding_column=args.embedding,
+        embedding_size=args.embedding_size,
+        bm25_column=args.bm25_column,
     )
 
     print(f"\nParsed Schema Configuration:")
@@ -154,32 +157,15 @@ def main():
     print(f"  Dict columns (complex): {len(config.DICT_COLUMNS)}")
     if config.DICT_COLUMNS:
         print(f"    -> {', '.join(config.DICT_COLUMNS)}")
-    print(f"  Embedding column: {config.EMBEDDING_COLUMN}")
-    print(f"  Embedding size: {config.EMBEDDING_SIZE}")
+    print(f"  Embedding columns: {len(config.EMBEDDING_COLUMNS)}")
+    for emb in config.EMBEDDING_COLUMNS:
+        print(f"    -> {emb.column_name}: size={emb.size}, quantized={emb.quantized}")
     print(f"  Total columns: {len(config.all_columns)}\n")
 
     converter = ParquetToDeepLakeConverter(args.output, config, num_workers=args.num_workers)
-
-    if args.upsert and not args.files:
-        parser.error("--upsert mode requires --files (list of parquet files)")
-
-    if args.upsert:
-        print(f"Upserting {len(args.files)} parquet files to {args.output}...")
-        converter.upsert_files(args.files)
-    elif args.files:
-        print(f"Converting {len(args.files)} parquet files to {args.output}...")
-        converter.convert_files(args.files)
-    else:
-        print(f"Converting parquet files from {args.source} to {args.output}...")
-        converter.convert_folder(args.source)
+    converter.convert_folder(args.source)
 
     enable_indexing(args.output)
-
-    try:
-        if args.files:
-            update_dataset_request(args.org_id, args.ds_name)
-    except requests.RequestException as e:
-        print(f"Warning: API notification failed, but dataset conversion succeeded: {e}")
 
     print("\n✓ Conversion completed successfully!")
 

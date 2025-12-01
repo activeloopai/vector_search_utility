@@ -38,10 +38,8 @@ class DeepLakeSchemaBuilder:
             dataset: DeepLake dataset to add columns to
         """
         for col in getattr(self.config, "STRING_COLUMNS", []):
-            if col == self.config.INVERTED_COLUMN:
-                dataset.add_column(col, deeplake.types.Text(deeplake.types.Inverted))
-            elif col == self.config.UNIQUE_ID_COLUMN:
-                dataset.add_column(col, deeplake.types.Text(deeplake.types.Exact))
+            if col == self.config.BM25_COLUMN:
+                dataset.add_column(col, deeplake.types.Text(deeplake.types.BM25))
             else:
                 dataset.add_column(col, deeplake.types.Text(chunk_compression=None))
 
@@ -81,27 +79,34 @@ class DeepLakeSchemaBuilder:
             dataset.add_column(col, deeplake.types.Bool())
 
     def _add_embedding_columns(self, dataset: deeplake.Dataset) -> None:
-        """Add embedding column with vector indexing.
+        """Add embedding columns with vector indexing.
 
         Args:
             dataset: DeepLake dataset to add columns to
         """
-        embedding_col = getattr(self.config, "EMBEDDING_COLUMN", "title_emb")
-        embedding_size = getattr(self.config, "EMBEDDING_SIZE", 768)
+        embedding_configs = getattr(self.config, "EMBEDDING_COLUMNS", [])
 
-        dataset.add_column(
-            embedding_col,
-            deeplake.types.Embedding(
-                size=embedding_size,
-                index_type=deeplake.types.EmbeddingIndex(
-                    deeplake.types.ClusteredQuantized
+        for emb_config in embedding_configs:
+            # Determine index type based on quantized flag
+            if emb_config.matrix:
+                index_type = deeplake.types.EmbeddingIndex(deeplake.types.PooledQuantized)
+            elif emb_config.quantized:
+                index_type = deeplake.types.EmbeddingIndex(deeplake.types.ClusteredQuantized)
+            else:
+                index_type = deeplake.types.EmbeddingIndex(deeplake.types.Clustered)
+
+            dataset.add_column(
+                emb_config.column_name,
+                deeplake.types.Embedding(
+                    size=emb_config.size,
+                    index_type=index_type,
                 ),
-            ),
-        )
+            )
 
         # Add other simple array columns (non-embedding arrays)
+        embedding_column_names = self.config.embedding_column_names
         for col in getattr(self.config, "ARRAY_COLUMNS", []):
-            if col != embedding_col:
+            if col not in embedding_column_names:
                 # Can be extended if needed for other array types
                 pass
 

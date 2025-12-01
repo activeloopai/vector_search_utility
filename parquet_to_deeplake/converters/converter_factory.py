@@ -15,14 +15,14 @@ from .arrow_converters import (
 class ConverterFactory:
     """Factory for creating PyArrow converters based on column type."""
 
-    def __init__(self, embedding_column: str, dict_columns: Set[str] = None):
+    def __init__(self, embedding_columns: Set[str], dict_columns: Set[str] = None):
         """Initialize factory.
 
         Args:
-            embedding_column: Name of the embedding column
+            embedding_columns: Set of embedding column names
             dict_columns: Set of column names that should be treated as dicts
         """
-        self.embedding_column = embedding_column
+        self.embedding_columns = embedding_columns
         self.dict_columns = dict_columns or set()
 
     def get_converter(self, column_array: pa.Array, column_name: str) -> ArrowConverter:
@@ -50,7 +50,7 @@ class ConverterFactory:
             # Check if this should be treated as a dict column
             if column_name in self.dict_columns:
                 return StructArrayConverter()
-            return ListArrayConverter(embedding_column=self.embedding_column)
+            return ListArrayConverter(embedding_columns=self.embedding_columns)
 
         # String types
         if pa.types.is_string(array_type):
