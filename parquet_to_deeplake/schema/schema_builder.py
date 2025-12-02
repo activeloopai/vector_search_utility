@@ -41,7 +41,7 @@ class DeepLakeSchemaBuilder:
             if col == self.config.BM25_COLUMN:
                 dataset.add_column(col, deeplake.types.Text(deeplake.types.BM25))
             else:
-                dataset.add_column(col, deeplake.types.Text(chunk_compression=None))
+                dataset.add_column(col, deeplake.types.Text(index_type=deeplake.types.Inverted, chunk_compression=None))
 
     def _add_numeric_columns(self, dataset: deeplake.Dataset) -> None:
         """Add numeric columns (int, long, float, double, timestamp).
@@ -52,22 +52,27 @@ class DeepLakeSchemaBuilder:
         # Timestamp columns
         for col in getattr(self.config, "TIMESTAMP_COLUMNS", []):
             dataset.add_column(col, "int64")
+            dataset[col].create_index(deeplake.types.NumericIndex(deeplake.types.Inverted))
 
         # Long columns
         for col in getattr(self.config, "LONG_COLUMNS", []):
             dataset.add_column(col, "int64")
+            dataset[col].create_index(deeplake.types.NumericIndex(deeplake.types.Inverted))
 
         # Integer columns
         for col in getattr(self.config, "INT_COLUMNS", []):
             dataset.add_column(col, "int32")
+            dataset[col].create_index(deeplake.types.NumericIndex(deeplake.types.Inverted))
 
         # Float columns
         for col in getattr(self.config, "FLOAT_COLUMNS", []):
             dataset.add_column(col, "float32")
+            dataset[col].create_index(deeplake.types.NumericIndex(deeplake.types.Inverted))
 
         # Double columns
         for col in getattr(self.config, "DOUBLE_COLUMNS", []):
             dataset.add_column(col, "float64")
+            dataset[col].create_index(deeplake.types.NumericIndex(deeplake.types.Inverted))
 
     def _add_boolean_columns(self, dataset: deeplake.Dataset) -> None:
         """Add boolean columns.

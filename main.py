@@ -97,7 +97,7 @@ def main():
         "--bm25-column",
         type=str,
         help="The string column to index with bm25 index",
-        default="title1",
+        default="",
     )
     parser.add_argument(
         "--num-workers",

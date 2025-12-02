@@ -83,7 +83,7 @@ class SchemaParser:
         embedding_configs: Optional[List[EmbeddingConfig]] = None,
         embedding_column: Optional[str] = None,
         embedding_size: int = 768,
-        bm25_column: str = "title1",
+        bm25_column: str = "",
     ):
         """
         Initialize schema parser.
@@ -200,7 +200,7 @@ def parse_schema_file(
     embedding_configs: Optional[List[EmbeddingConfig]] = None,
     embedding_column: Optional[str] = None,
     embedding_size: int = 768,
-    bm25_column: str = "title1",
+    bm25_column: str = "",
 ) -> SchemaConfig:
     """
     Convenience function to parse a schema file.
